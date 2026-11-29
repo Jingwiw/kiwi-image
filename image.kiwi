@@ -34,7 +34,7 @@
           password="$1$xyz$bK93SeXkJSOeaFfdbGu9f." pwdformat="encrypted"/>
   </users>
   <preferences>
-    <version>2026.11.25</version>
+    <version>2026.11.29</version>
     <packagemanager>dnf5</packagemanager>
     <keytable>us</keytable>
     <timezone>UTC</timezone>
