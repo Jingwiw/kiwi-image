@@ -42,7 +42,7 @@
   </preferences>
 
   <preferences profiles="installiso">
-    <type format="qcow2" image="oem" eficsm="false" efiparttable="gpt" installiso="true" firmware="efi" filesystem="xfs" kernelcmdline="loglevel=3 audit=0 rw" efifatimagesize="20" efipartsize="300" bootpartsize="1024"
+    <type format="qcow2" image="oem" eficsm="false" efiparttable="gpt" installiso="true" firmware="efi" filesystem="xfs" kernelcmdline="loglevel=3 audit=0 rw" efifatimagesize="20" efipartsize="1200" bootpartsize="1024"
           fsmountoptions="defaults,x-systemd.growfs">
       <bootloader name="grub2" console="console" timeout="10"/>
 	  <oemconfig>
