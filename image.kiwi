@@ -101,7 +101,6 @@
     <package name="openruyi-authselect-profiles" />
     <package name="bash"/>
     <package name="bash-completion" />
-    <package name="cockpit-system" />
     <package name="cpio" />
     <package name="grub"/>
     <package name="htop"/>
@@ -125,6 +124,8 @@
   </packages>
 
   <packages type="image" profiles="installiso">
+    <package name="cockpit-system"/>
+    <package name="cockpit-ws"/>
     <package name="gnupg"/>
     <package name="openruyi-systemd-default-preset-server"/>
     <package name="openruyi-config-linux-dnf"/>
