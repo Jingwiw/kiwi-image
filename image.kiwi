@@ -146,6 +146,7 @@
   <packages type="image" profiles="livecd">
     <package name="openruyi-systemd-default-preset-desktop"/>
     <package name="openruyi-desktop-setup-labwc"/>
+    <package name="fonts-noto-sans-cjk"/>
     <package name="dracut-kiwi-live"/>
     <package name="sddm"/>
     <package name="calamares"/>
