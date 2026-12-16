@@ -102,6 +102,9 @@ jobs:
                rva20|rva23)
                  echo "USE_QEMU=true" >> "$GITHUB_ENV"
                  echo "Emitted USE_QEMU=true"
+                 if [[ "$RUNNER_ARCH" == X64 ]]; then
+                   echo "BUILDER_TARGET=native-squashfs" >> "$GITHUB_ENV"
+                 fi
                  ;;
                *)
                ;;
@@ -135,6 +138,7 @@ jobs:
         with:
           context: .
           file: Dockerfile
+          target: ${{ env.BUILDER_TARGET || 'builder' }}
           platforms: ${{ env.DOCKER_PLATFORMS }}
           load: true
           push: false
@@ -151,6 +155,7 @@ jobs:
           mkdir -p output
           PLATFORM_ARG="--platform ${{ env.DOCKER_PLATFORMS }}"
           docker run --rm --privileged $PLATFORM_ARG \
+            -e KIWI_SQUASHFS_LOG=/workspace/output/.mksquashfs-time \
             -v /dev:/dev \
             -v "$PWD:/workspace:Z" \
             -v "$PWD/output:/workspace/output:Z" \
@@ -160,6 +165,10 @@ jobs:
             system build \
             --description /workspace \
             --target-dir /workspace/output
+          if [[ "$BUILDER_TARGET" == native-squashfs ]]; then
+            test -s output/.mksquashfs-time
+            cat output/.mksquashfs-time
+          fi
 
       - name: Bundle Kiwi image (${{ matrix.profile }}-${{ matrix.variant }})
         run: |
