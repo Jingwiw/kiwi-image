@@ -1,0 +1,137 @@
+name: Build Kiwi images by architecture
+
+on:
+  workflow_call:
+    inputs:
+      arch:
+        type: string
+        required: true
+      profile:
+        type: string
+        required: true
+      variant:
+        type: string
+        required: true
+
+env:
+  QEMU_CPU: max
+  BASE_IMAGE: ghcr.io/openruyi-project/creek${{ inputs.arch == 'amd64' && '-x86_64' || '' }}:latest
+  BUILDER_IMAGE: kiwi-builder:${{ github.sha }}-${{ inputs.arch }}
+
+jobs:
+  # One cache writer per platform. Consumers can still build on a cache miss.
+  builder:
+    runs-on: &runner ${{ vars.BUILD_RUNNER || 'ubuntu-26.04' }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+      - &docker
+        uses: docker/setup-docker-action@v4
+      - &qemu
+        if: inputs.arch == 'riscv64' && contains(fromJSON('["X64","ARM","ARM64"]'), runner.arch)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: riscv64
+      - &buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Warm builder cache
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: &platform linux/${{ inputs.arch }}
+          target: &target ${{ inputs.arch == 'riscv64' && runner.arch == 'X64' && 'native-tools' || 'builder' }}
+          build-args: &args BASE_IMAGE=${{ env.BASE_IMAGE }}
+          cache-from: &cache type=gha,scope=kiwi-${{ runner.arch }}-${{ inputs.arch }}
+          cache-to: type=gha,scope=kiwi-${{ runner.arch }}-${{ inputs.arch }},mode=max,ignore-error=true
+          no-cache: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') }}
+          outputs: type=cacheonly
+
+  build:
+    needs: builder
+    runs-on: *runner
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ${{ fromJSON(inputs.profile == 'all' && '["installiso","livecd","livecd_kde"]' || format('["{0}"]', inputs.profile)) }}
+        variant: ${{ fromJSON(inputs.arch == 'amd64' && '["x86_64"]' || inputs.variant == 'all' && '["rva20","rva23"]' || format('["{0}"]', inputs.variant)) }}
+    steps:
+      - name: Check available space
+        if: runner.environment == 'github-hosted'
+        id: disk
+        run: echo "available=$(df -Pk . | awk 'END {print $4}')" >> "$GITHUB_OUTPUT"
+      - uses: jlumbroso/free-disk-space@v2.0.0
+        if: runner.environment == 'github-hosted' && steps.disk.outputs.available < 41943040
+        with:
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+      - *checkout
+      - *docker
+      - *qemu
+      - *buildx
+      - name: Load kiwi-builder
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: *platform
+          target: *target
+          build-args: *args
+          cache-from: *cache
+          tags: ${{ env.BUILDER_IMAGE }}
+          load: true
+
+      - name: Build Kiwi image (${{ matrix.profile }} ${{ matrix.variant }})
+        env:
+          BUILDER_TARGET: *target
+        run: |
+          mkdir -p output
+          docker run --rm --privileged --platform linux/${{ inputs.arch }} \
+            -e KIWI_NATIVE_LOG=/workspace/output/.native-time \
+            -v /dev:/dev \
+            -v "$PWD:/workspace:Z" \
+            -v "$PWD/output:/workspace/output:Z" \
+            "$BUILDER_IMAGE" \
+            --profile "${{ matrix.profile }}" \
+            --profile "${{ matrix.variant }}" \
+            system build \
+            --description /workspace \
+            --target-dir /workspace/output
+          if [[ "$BUILDER_TARGET" == native-tools ]]; then
+            grep '^Native mksquashfs:' output/.native-time
+            if [[ "${{ matrix.profile }}" == installiso ]]; then
+              grep '^Native qemu-img convert:' output/.native-time
+              grep '^Native qemu-img convert -c:' output/.native-time
+            fi
+          fi
+
+      - name: Check QCOW2 against the raw disk
+        if: inputs.arch == 'riscv64' && runner.arch == 'X64' && matrix.profile == 'installiso'
+        run: |
+          docker run --rm --network none --platform linux/riscv64 \
+            -v "$PWD/output:/images:ro" --entrypoint /bin/bash "$BUILDER_IMAGE" -ec '
+              cd /images
+              qemu-img check -f qcow2 *.qcow2
+              qemu-img compare -f raw -F qcow2 *.raw *.qcow2
+            '
+
+      - name: Bundle Kiwi image (${{ matrix.profile }}-${{ matrix.variant }})
+        run: |
+          docker run --rm --privileged --platform linux/${{ inputs.arch }} \
+            -v /dev:/dev \
+            -v "$PWD:/workspace:Z" \
+            -v "$PWD/output:/workspace/output:Z" \
+            "$BUILDER_IMAGE" \
+            result bundle \
+            --target-dir /workspace/output \
+            --bundle-dir /workspace/output/bundle \
+            --id "${{ matrix.profile }}-${{ matrix.variant }}" \
+            --bundle-format '%N-%P.%A-%v'
+          ls -lh output/bundle/
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openruyi-${{ matrix.profile }}-${{ matrix.variant }}-${{ github.sha }}
+          path: output/bundle/*
+          compression-level: 0
+          retention-days: 14
