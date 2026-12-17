@@ -3,7 +3,11 @@ name: Build Kiwi Images
 on:
   push:
     branches: [main]
-    paths: [Dockerfile, .github/workflows/build.yml, .github/workflows/build-arch.yml]
+    paths:
+      - Dockerfile
+      - .github/native-tools.Dockerfile
+      - .github/workflows/build.yml
+      - .github/workflows/build-arch.yml
     tags: ["v*"]
   pull_request:
     branches: ["main", "obs"]
