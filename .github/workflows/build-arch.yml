@@ -15,11 +15,12 @@ on:
 
 env:
   QEMU_CPU: max
+  FRESH_BUILDER: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') }}
   BASE_IMAGE: ghcr.io/openruyi-project/creek${{ inputs.arch == 'amd64' && '-x86_64' || '' }}:latest
   BUILDER_IMAGE: kiwi-builder:${{ github.sha }}-${{ inputs.arch }}
 
 jobs:
-  # One cache writer per platform. Consumers can still build on a cache miss.
+  # Scheduled and tag builds pass the image itself, not just a cache hint.
   builder:
     runs-on: &runner ${{ vars.BUILD_RUNNER || 'ubuntu-26.04' }}
     steps:
@@ -32,11 +33,10 @@ jobs:
         uses: docker/setup-qemu-action@v3
         with:
           platforms: riscv64
-      - &buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v3
       - name: Assemble CI Dockerfile
         run: &recipe cat Dockerfile .github/native-tools.Dockerfile > "$RUNNER_TEMP/kiwi.Dockerfile"
-      - name: Warm builder cache
+      - name: Build kiwi-builder
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -46,8 +46,20 @@ jobs:
           build-args: &args BASE_IMAGE=${{ env.BASE_IMAGE }}
           cache-from: &cache type=gha,scope=kiwi-${{ runner.arch }}-${{ inputs.arch }}
           cache-to: type=gha,scope=kiwi-${{ runner.arch }}-${{ inputs.arch }},mode=max,ignore-error=true
-          no-cache: ${{ github.event_name == 'schedule' || startsWith(github.ref, 'refs/tags/') }}
-          outputs: type=cacheonly
+          pull: ${{ env.FRESH_BUILDER }}
+          no-cache: ${{ env.FRESH_BUILDER }}
+          tags: ${{ env.BUILDER_IMAGE }}
+          outputs: ${{ env.FRESH_BUILDER == 'true' && format('type=docker,dest={0}/kiwi-builder.tar', runner.temp) || 'type=cacheonly' }}
+      - name: Share fresh builder
+        if: env.FRESH_BUILDER == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: &archive kiwi-builder-${{ runner.arch }}-${{ inputs.arch }}
+          path: ${{ runner.temp }}/kiwi-builder.tar
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+          compression-level: 0
 
   build:
     # A builder change on main seeds the default branch cache for future PRs.
@@ -78,10 +90,25 @@ jobs:
       - *checkout
       - *docker
       - *qemu
-      - *buildx
+      - name: Download fresh builder
+        if: env.FRESH_BUILDER == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: *archive
+          path: ${{ runner.temp }}
+      - name: Load fresh builder
+        if: env.FRESH_BUILDER == 'true'
+        run: |
+          docker load --input "$RUNNER_TEMP/kiwi-builder.tar"
+          docker image inspect "$BUILDER_IMAGE" --format '{{.Id}}'
+          rm "$RUNNER_TEMP/kiwi-builder.tar"
+      - uses: docker/setup-buildx-action@v3
+        if: env.FRESH_BUILDER != 'true'
       - name: Assemble CI Dockerfile
+        if: env.FRESH_BUILDER != 'true'
         run: *recipe
-      - name: Load kiwi-builder
+      - name: Load kiwi-builder from cache
+        if: env.FRESH_BUILDER != 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
