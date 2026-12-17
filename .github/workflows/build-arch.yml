@@ -47,6 +47,8 @@ jobs:
           outputs: type=cacheonly
 
   build:
+    # A builder change on main seeds the default branch cache for future PRs.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     needs: builder
     runs-on: *runner
     strategy:
@@ -55,12 +57,16 @@ jobs:
         profile: ${{ fromJSON(inputs.profile == 'all' && '["installiso","livecd","livecd_kde"]' || format('["{0}"]', inputs.profile)) }}
         variant: ${{ fromJSON(inputs.arch == 'amd64' && '["x86_64"]' || inputs.variant == 'all' && '["rva20","rva23"]' || format('["{0}"]', inputs.variant)) }}
     steps:
-      - name: Check available space
+      - name: Prepare hosted runner
         if: runner.environment == 'github-hosted'
-        id: disk
-        run: echo "available=$(df -Pk . | awk 'END {print $4}')" >> "$GITHUB_OUTPUT"
+        id: host
+        run: |
+          echo "available=$(df -Pk . | awk 'END {print $4}')" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            echo "rpm_key=kiwi-rpms-v1-${{ matrix.variant }}-$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          fi
       - uses: jlumbroso/free-disk-space@v2.0.0
-        if: runner.environment == 'github-hosted' && steps.disk.outputs.available < 41943040
+        if: runner.environment == 'github-hosted' && steps.host.outputs.available < 41943040
         with:
           android: true
           dotnet: true
@@ -81,12 +87,29 @@ jobs:
           tags: ${{ env.BUILDER_IMAGE }}
           load: true
 
+      # KIWI bind-mounts the shared directory into the chroot. Only persist RPMs.
+      - name: Restore RPMs
+        if: steps.host.outputs.rpm_key != ''
+        id: rpms
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.host.outputs.rpm_key }}
+          path: &rpm_files ${{ runner.temp }}/kiwi-cache/dnf/cache/*/packages/*.rpm
+
       - name: Build Kiwi image (${{ matrix.profile }} ${{ matrix.variant }})
         env:
           BUILDER_TARGET: *target
+          RPM_KEY: ${{ steps.host.outputs.rpm_key }}
         run: |
           mkdir -p output
-          docker run --rm --privileged --platform linux/${{ inputs.arch }} \
+          cache=()
+          if [[ -n "$RPM_KEY" ]]; then
+            mkdir -p "$RUNNER_TEMP/kiwi-cache"
+            cache=(-v "$RUNNER_TEMP/kiwi-cache:/var/cache/kiwi:Z")
+            touch "$RUNNER_TEMP/before-kiwi"
+          fi
+          docker run --rm --privileged --platform linux/${{ inputs.arch }} "${cache[@]}" \
             -e KIWI_NATIVE_LOG=/workspace/output/.native-time \
             -v /dev:/dev \
             -v "$PWD:/workspace:Z" \
@@ -104,6 +127,17 @@ jobs:
               grep '^Native qemu-img convert -c:' output/.native-time
             fi
           fi
+
+      - name: Report RPM cache activity
+        if: steps.host.outputs.rpm_key != ''
+        run: |
+          cache="$RUNNER_TEMP/kiwi-cache"
+          sudo find "$cache" -type f -path '*/packages/*.rpm' -printf '%s total\n' \
+            -cnewer "$RUNNER_TEMP/before-kiwi" -printf '%s changed\n' |
+            awk '{ size[$2]+=$1; n[$2]++ }
+                 END { printf "RPM cache: %d files, %.1f MiB; new or changed: %d files, %.1f MiB\n",
+                              n["total"], size["total"]/1048576, n["changed"], size["changed"]/1048576 }'
+          sudo chown -hR "$(id -u):$(id -g)" "$cache"
 
       - name: Check QCOW2 against the raw disk
         if: inputs.arch == 'riscv64' && runner.arch == 'X64' && matrix.profile == 'installiso'
@@ -135,3 +169,12 @@ jobs:
           path: output/bundle/*
           compression-level: 0
           retention-days: 14
+
+      # One writer per variant: the installer covers most shared RPMs.
+      - name: Save RPMs
+        if: matrix.profile == 'installiso' && steps.rpms.outputs.cache-primary-key != '' && steps.rpms.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.rpms.outputs.cache-primary-key }}
+          path: *rpm_files
