@@ -175,12 +175,19 @@ jobs:
       - name: Check QCOW2 against the raw disk
         if: inputs.arch == 'riscv64' && runner.arch == 'X64' && matrix.profile == 'installiso'
         run: |
-          docker run --rm --network none --platform linux/riscv64 \
-            -v "$PWD/output:/images:ro" --entrypoint /bin/bash "$BUILDER_IMAGE" -ec '
-              cd /images
-              qemu-img check -f qcow2 *.qcow2
-              qemu-img compare -f raw -F qcow2 *.raw *.qcow2
-            '
+          docker run --rm -i --network none --platform linux/riscv64 \
+            -v "$PWD/output:/images:ro" --entrypoint /bin/bash "$BUILDER_IMAGE" -eo pipefail <<'EOF'
+          cd /images
+          raw_size=$(stat -c %s *.raw)
+          virtual_size=$(qemu-img info -f qcow2 --output=json *.qcow2 |
+            python3 -c 'import json, sys; print(json.load(sys.stdin)["virtual-size"])')
+          if [[ "$raw_size" != "$virtual_size" ]]; then
+            echo "Disk size mismatch: RAW=$raw_size QCOW2=$virtual_size" >&2
+            exit 1
+          fi
+          qemu-img check -f qcow2 *.qcow2
+          qemu-img compare -f raw -F qcow2 *.raw *.qcow2
+          EOF
 
       - name: Bundle Kiwi image (${{ matrix.profile }}-${{ matrix.variant }})
         run: |
